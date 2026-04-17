@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sternberg 记忆扫描实验</title>
+<style>
+  body { background: #1a1a2e; color: white; font-family: 'Microsoft YaHei', sans-serif; margin: 0; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+  .box { background: rgba(255,255,255,0.1); padding: 40px; border-radius: 20px; max-width: 500px; width: 90%; text-align: center; }
+  h1 { color: #ffd700; margin-bottom: 30px; }
+  input { width: 100%; padding: 12px; margin: 10px 0; border-radius: 8px; border: 1px solid #555; background: #2a2a4e; color: white; font-size: 16px; box-sizing: border-box; }
+  button { width: 100%; padding: 12px; margin-top: 20px; border-radius: 8px; border: none; background: linear-gradient(135deg, #00ffcc, #00aa88); color: #0a0a1a; font-size: 18px; font-weight: bold; cursor: pointer; }
+  button:hover { box-shadow: 0 4px 15px rgba(0,255,204,0.3); }
+  .btn-secondary { background: linear-gradient(135deg, #666, #444); }
+  .stim { font-size: 80px; font-weight: bold; font-family: 'Courier New', monospace; }
+  .memory { color: #ffd700; }
+  .fixation { color: white; font-size: 60px; }
+  .probe { color: #00ffcc; font-size: 120px; }
+  .feedback { font-size: 40px; font-weight: bold; }
+  .correct { color: #00ff88; }
+  .wrong { color: #ff4455; }
+  p { line-height: 1.8; }
+  .key { padding: 5px 15px; border: 2px solid; border-radius: 6px; font-weight: bold; margin: 0 5px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 15px; font-size: 12px; }
+  th, td { padding: 8px; text-align: center; border: 1px solid #444; }
+  th { background: #2a2a4e; color: #ffd700; }
+  tr:nth-child(even) { background: rgba(255,255,255,0.05); }
+  .admin-link { position: fixed; bottom: 10px; right: 10px; font-size: 10px; color: #555; cursor: pointer; }
+  .admin-link:hover { color: #888; }
+</style>
+</head>
+<body>
+<div id="screen"></div>
+<span class="admin-link" onclick="showAdminLogin()">管理</span>
+
+<script>
+// Config
+const SET_SIZES = [1, 2, 4, 6];
+const PRACTICE_TRIALS = 3;
+const MAIN_TRIALS_PER_SIZE = 20;
+const TOTAL_MAIN_TRIALS = SET_SIZES.length * MAIN_TRIALS_PER_SIZE; // 80
+const DIGITS = ['2','3','4','5','6','7','8','9'];
+const MEMORY_TIME = 1000;
+const ISI_TIME = 800;
+const FEEDBACK_TIME = 800;
+const MAX_TOTAL_TIME = 600000; // 10分钟
+const ADMIN_PASSWORD = '527000';
+const STORAGE_KEY = 'sternberg_data';
+
+// State
+let subjId = '', sex = '', age = '';
+let allData = [];
+let startTime = 0;
+let escCallback = null;
+let timer1 = null;  // 记忆阶段的定时器
+let timer2 = null;  // ISI阶段的定时器
+let timer3 = null;  // 反馈阶段的定时器
+
+// UI
+function show(html) {
+  document.getElementById('screen').innerHTML = html;
+}
+
+// ESC handler
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape' && escCallback) {
+    escCallback();
+    escCallback = null;
+  }
+});
+
+// Storage
+function saveData(data) {
+  const all = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+  all[data.subj_id] = data;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+}
+
+function getAllData() {
+  return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+}
+
+// Form
+function showForm() {
+  escCallback = null;
+  show(`
+    <div class="box">
+      <h1>Sternberg 记忆扫描实验</h1>
+      <input type="text" id="sid" placeholder="被试编号（如 S001）">
+      <input type="text" id="sex" placeholder="性别（男/女）">
+      <input type="number" id="age" placeholder="年龄">
+      <button onclick="submitForm()">开始实验</button>
+    </div>
+  `);
+}
+
+function submitForm() {
+  subjId = document.getElementById('sid').value.trim();
+  sex = document.getElementById('sex').value.trim();
+  age = document.getElementById('age').value.trim();
+  if (!subjId) { alert('请输入被试编号'); return; }
+  if (!sex) { alert('请输入性别'); return; }
+  if (!age) { alert('请输入年龄'); return; }
+  allData = [];
+  showInstructions();
+}
+
+function showInstructions() {
+  show(`
+    <div class="box">
+      <h1>欢迎参与本实验</h1>
+      <p style="text-align:left">
+        ① 屏幕中央将呈现若干个数字（记忆集）<br><br>
+        ② 短暂间隔后出现注视点<br><br>
+        ③ 接着出现一个探测数字
+      </p>
+      <p style="margin-top:20px">
+        <span class="key" style="color:#00ffcc;border-color:#00ffcc">J</span> = 是（在记忆中）<br><br>
+        <span class="key" style="color:#ff6b6b;border-color:#ff6b6b">F</span> = 否（不在记忆中）
+      </p>
+      <p style="color:#888;margin-top:20px">请又快又准地作答！</p>
+      <button onclick="showPracticeIntro()">继续</button>
+    </div>
+  `);
+}
+
+function showPracticeIntro() {
+  escCallback = null;
+  show(`
+    <div class="box">
+      <h1>练习阶段</h1>
+      <p>共 ${PRACTICE_TRIALS} 次练习，有对错反馈</p>
+      <p style="color:#888;margin-top:10px">按 ESC 可中途退出</p>
+      <button onclick="runPractice()">开始练习</button>
+    </div>
+  `);
+}
+
+function showMainIntro() {
+  startTime = Date.now();
+  escCallback = null;
+  show(`
+    <div class="box">
+      <h1>练习结束！</h1>
+      <p>正式实验共 ${TOTAL_MAIN_TRIALS} 次试次</p>
+      <p style="color:#888;margin-top:10px">请在10分钟内完成</p>
+      <p style="color:#888">按 ESC 可中途退出</p>
+      <button onclick="runMain()">开始正式实验</button>
+    </div>
+  `);
+}
+
+function showBreak() {
+  escCallback = null;
+  show(`
+    <div class="box">
+      <h1>休息一下</h1>
+      <p>已过半（${TOTAL_MAIN_TRIALS/2} 试次）！请稍作休息</p>
+      <p style="color:#888">按 ESC 可退出实验</p>
+      <button onclick="continueMain()">继续</button>
+    </div>
+  `);
+}
+
+// Trial generation
+function createTrials(count) {
+  const trials = [];
+  for (let i = 0; i < count; i++) {
+    const setSize = SET_SIZES[Math.floor(Math.random() * SET_SIZES.length)];
+    const memory = [];
+    while (memory.length < setSize) {
+      const d = DIGITS[Math.floor(Math.random() * DIGITS.length)];
+      if (!memory.includes(d)) memory.push(d);
+    }
+    
+    const match = Math.random() > 0.5;
+    let probe;
+    if (match) {
+      probe = memory[Math.floor(Math.random() * memory.length)];
+    } else {
+      const notInMemory = DIGITS.filter(d => !memory.includes(d));
+      probe = notInMemory[Math.floor(Math.random() * notInMemory.length)];
+    }
+    
+    trials.push({
+      set_size: setSize,
+      memory: memory,
+      probe: probe,
+      match: match
+    });
+  }
+  return trials;
+}
+
+// Main experiment
+let mainTrials = [], mainIndex = 0, mainHalf = false;
+
+function runMain() {
+  mainTrials = createTrials(TOTAL_MAIN_TRIALS);
+  mainIndex = 0;
+  mainHalf = false;
+  runMainTrials();
+}
+
+function continueMain() { runMainTrials(); }
+
+function runMainTrials() {
+  if (mainIndex >= mainTrials.length) { showFinish('complete'); return; }
+  if (mainIndex === 40 && !mainHalf) { mainHalf = true; showBreak(); return; }
+  runSingleTrial(mainTrials[mainIndex], true);
+}
+
+// Practice
+let practiceTrials = [], practiceIndex = 0;
+
+function runPractice() {
+  practiceTrials = createTrials(PRACTICE_TRIALS);
+  practiceIndex = 0;
+  runPracticeNext();
+}
+
+function runPracticeNext() {
+  if (practiceIndex >= practiceTrials.length) { showMainIntro(); return; }
+  runSingleTrial(practiceTrials[practiceIndex], false);
+}
+
+// Single trial
+function runSingleTrial(t, isMain) {
+  show(`<div class="stim memory">${t.memory.join(' ')}</div>`);
+  
+  escCallback = function() {
+    // 取消所有待执行的定时器
+    if (timer1) { clearTimeout(timer1); timer1 = null; }
+    if (timer2) { clearTimeout(timer2); timer2 = null; }
+    if (timer3) { clearTimeout(timer3); timer3 = null; }
+    escCallback = null;
+    if (isMain) showFinish('esc');
+    else showMainIntro();
+  };
+  
+  timer1 = setTimeout(() => {
+    show(`<div class="stim fixation">+</div>`);
+    
+    timer2 = setTimeout(() => {
+      if (isMain && Date.now() - startTime > MAX_TOTAL_TIME) {
+        showFinish('timeout');
+        return;
+      }
+      
+      const trialStartTime = Date.now();
+      show(`<div class="stim probe">${t.probe}</div>`);
+      
+      function handleKey(e) {
+        const key = e.key.toLowerCase();
+        if (key === 'f' || key === 'j') {
+          document.removeEventListener('keydown', handleKey);
+          // 取消反馈定时器
+          if (timer3) { clearTimeout(timer3); timer3 = null; }
+          
+          const rt = Date.now() - trialStartTime;
+          
+          let correct = 0;
+          if (key === 'j' && t.match === true) correct = 1;
+          if (key === 'f' && t.match === false) correct = 1;
+          
+          allData.push({
+            subj_id: subjId,
+            sex: sex,
+            age: age,
+            set_size: t.set_size,
+            memory: t.memory.join(''),
+            probe: t.probe,
+            match: t.match ? '在记忆中' : '不在记忆中',
+            response: key === 'j' ? '是(J)' : '否(F)',
+            correct: correct,
+            rt_ms: Math.round(rt),
+            timestamp: new Date().toISOString()
+          });
+          
+          show(`<div class="stim feedback ${correct ? 'correct' : 'wrong'}">${correct ? '正确' : '错误'}</div>`);
+          
+          timer3 = setTimeout(() => {
+            if (isMain) { mainIndex++; runMainTrials(); }
+            else { practiceIndex++; runPracticeNext(); }
+          }, FEEDBACK_TIME);
+        }
+      }
+      
+      document.addEventListener('keydown', handleKey);
+    }, ISI_TIME);
+  }, MEMORY_TIME);
+}
+
+// Finish
+function showFinish(reason) {
+  escCallback = null;
+  // 取消所有定时器
+  if (timer1) { clearTimeout(timer1); timer1 = null; }
+  if (timer2) { clearTimeout(timer2); timer2 = null; }
+  if (timer3) { clearTimeout(timer3); timer3 = null; }
+  const endReason = reason === 'esc' ? '（中途退出）' : 
+                     reason === 'timeout' ? '（时间到）' : '';
+  
+  const expData = {
+    subj_id: subjId,
+    sex: sex,
+    age: age,
+    trials: allData,
+    total_trials: allData.length,
+    completed_at: new Date().toISOString()
+  };
+  
+  saveData(expData);
+  
+  show(`
+    <div class="box">
+      <h1>实验结束 ${endReason}</h1>
+      <p>已完成 ${allData.length} 次试次</p>
+      <p style="color:#00ff88;margin-top:20px">数据已保存！</p>
+      <p style="margin-top:20px">感谢您的参与！</p>
+      <button class="btn-secondary" onclick="showForm()" style="margin-top:20px">再做一次</button>
+    </div>
+  `);
+}
+
+// Admin
+function showAdminLogin() {
+  const password = prompt('请输入管理员密码：');
+  if (password === ADMIN_PASSWORD) {
+    showAdminPanel();
+  } else if (password !== null) {
+    alert('密码错误！');
+  }
+}
+
+function showAdminPanel() {
+  const all = getAllData();
+  const experiments = Object.values(all).sort((a, b) => 
+    new Date(b.completed_at) - new Date(a.completed_at)
+  );
+  
+  if (experiments.length === 0) {
+    show(`
+      <div class="box" style="max-width:800px">
+        <h1>管理面板</h1>
+        <p>暂无数据</p>
+        <p style="color:#888;margin-top:10px">请先完成实验</p>
+        <button class="btn-secondary" onclick="showForm()" style="margin-top:20px">返回实验</button>
+      </div>
+    `);
+    return;
+  }
+  
+  const totalTrials = experiments.reduce((sum, exp) => sum + (exp.total_trials || 0), 0);
+  
+  const rows = experiments.map((exp, idx) => `
+    <tr>
+      <td>${exp.subj_id}</td>
+      <td>${exp.sex || '-'}</td>
+      <td>${exp.age || '-'}</td>
+      <td>${exp.total_trials || 0}</td>
+      <td>${new Date(exp.completed_at).toLocaleString()}</td>
+      <td>
+        <button class="btn-secondary" onclick="exportData(${idx})" style="padding:5px 10px;font-size:12px;margin:2px">导出</button>
+      </td>
+    </tr>
+  `).join('');
+  
+  show(`
+    <div class="box" style="max-width:900px">
+      <h1>管理面板</h1>
+      <p>被试总数：<strong style="color:#ffd700">${experiments.length}</strong></p>
+      <p>总试次：<strong style="color:#ffd700">${totalTrials}</strong></p>
+      <table>
+        <tr><th>编号</th><th>性别</th><th>年龄</th><th>试次</th><th>完成时间</th><th>操作</th></tr>
+        ${rows}
+      </table>
+      <button onclick="exportAll()" style="margin-top:15px">导出全部为 CSV</button>
+      <button class="btn-secondary" onclick="showForm()" style="margin-top:20px">返回实验</button>
+    </div>
+  `);
+  
+  window.currentExperiments = experiments;
+}
+
+function exportData(idx) {
+  const exp = window.currentExperiments[idx];
+  if (!exp) return;
+  
+  const headers = ['subj_id', 'sex', 'age', 'set_size', 'memory', 'probe', 'match', 'response', 'correct', 'rt_ms', 'timestamp'];
+  const rows = (exp.trials || []).map(t => headers.map(h => t[h] ?? '').join(','));
+  const csv = [headers.join(','), ...rows].join('\n');
+  
+  downloadFile(csv, `sternberg_${exp.subj_id}.csv`);
+}
+
+function exportAll() {
+  const experiments = window.currentExperiments || [];
+  if (experiments.length === 0) { alert('暂无数据'); return; }
+  
+  const headers = ['subj_id', 'sex', 'age', 'set_size', 'memory', 'probe', 'match', 'response', 'correct', 'rt_ms', 'timestamp'];
+  const rows = [];
+  
+  for (const exp of experiments) {
+    for (const t of (exp.trials || [])) {
+      rows.push(headers.map(h => t[h] ?? '').join(','));
+    }
+  }
+  
+  const csv = [headers.join(','), ...rows].join('\n');
+  downloadFile(csv, `sternberg_all_${new Date().toISOString().slice(0,10)}.csv`);
+}
+
+function downloadFile(content, filename) {
+  const blob = new Blob(['\ufeff' + content], {type: 'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+}
+
+// Start
+showForm();
+</script>
+</body>
+</html>
